@@ -1,0 +1,228 @@
+# =============================================================================
+# Falco Rules — Artex-Specific Threat Detection
+# =============================================================================
+# Drop in /etc/falco/rules.d/artex.yaml
+# Requires Falco 0.38+ with modern rule syntax
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Macro: Artex process identification
+# -----------------------------------------------------------------------------
+- macro: artex_process
+  condition: proc.name in ("artex", "artex-worker", "artex-planner") or proc.cmdline contains "artex"
+
+- macro: artex_container
+  condition: container.image.repository contains "artex"
+
+# -----------------------------------------------------------------------------
+# Rule: Artex Planner LLM Call Burst
+# Detects high-frequency outbound connections to LLM API endpoints
+# MITRE: T1588.002 (Obtain Capabilities: Tool)
+# -----------------------------------------------------------------------------
+- rule: Artex Planner LLM Call Burst
+  desc: "Artex planner/worker making rapid LLM API calls — indicates active campaign"
+  condition: >
+    artex_process
+    and evt.type in (connect, connect_x)
+    and fd.sip in (api.openai.com, api.anthropic.com, api.groq.com, api.together.xyz, api.deepinfra.com)
+    and evt.rawtime % 60000000000 < 1000000000
+  output: >
+    Artex LLM API burst detected (proc=%proc.name pid=%proc.pid cmdline=%proc.cmdline
+    dst_ip=%fd.sip dst_port=%fd.sport container=%container.id image=%container.image.repository)
+  priority: WARNING
+  tags: [artex, llm, mitre_t1588.002, mitre_ta0007]
+
+# -----------------------------------------------------------------------------
+# Rule: Artex Graph Memory Write Spike
+# Detects rapid PostgreSQL writes from Artex — graph memory expansion
+# MITRE: T1005 (Data from Local System), T1080 (Taint Shared Content)
+# -----------------------------------------------------------------------------
+- rule: Artex Graph Memory Write Spike
+  desc: "Artex writing heavily to PostgreSQL — graph memory expansion or evidence storage"
+  condition: >
+    artex_process
+    and evt.type in (write, writev, pwrite, pwritev)
+    and fd.name contains "postgresql"
+    and evt.rawtime % 30000000000 < 500000000
+  output: >
+    Artex PostgreSQL write spike (proc=%proc.name pid=%proc.pid fd=%fd.name
+    bytes=%evt.rawres container=%container.id)
+  priority: NOTICE
+  tags: [artex, postgresql, graph_memory, mitre_t1005]
+
+# -----------------------------------------------------------------------------
+# Rule: Artex Cobalt Strike BOF Load
+# Detects Cobalt Strike Beacon Object File execution via cs_bof module
+# MITRE: T1055.012 (Process Injection: Portable Executable Injection)
+# -----------------------------------------------------------------------------
+- rule: Artex Cobalt Strike BOF Load
+  desc: "Artex loading Cobalt Strike BOF (.o file) — offensive tooling execution"
+  condition: >
+    artex_process
+    and evt.type in (open, openat, openat2)
+    and fd.name endswith ".o"
+    and (proc.cmdline contains "cs_bof" or proc.cmdline contains "cobalt")
+  output: >
+    Artex CS BOF load detected (file=%fd.name proc=%proc.name pid=%proc.pid
+    cmdline=%proc.cmdline container=%container.id)
+  priority: CRITICAL
+  tags: [artex, cobalt_strike, bof, mitre_t1055.012, mitre_ta0005]
+
+# -----------------------------------------------------------------------------
+# Rule: Artex Cloud Metadata Scrape
+# Detects cloud instance metadata service access (IMDSv1/v2)
+# MITRE: T1590.005 (Active Scanning: Cloud Infrastructure)
+# -----------------------------------------------------------------------------
+- macro: cloud_metadata_ips
+  condition: fd.sip in (169.254.169.254, fd00:ec2::254)  # AWS, Azure, GCP metadata
+
+- rule: Artex Cloud Metadata Scrape
+  desc: "Artex accessing cloud metadata service — credential harvesting attempt"
+  condition: >
+    artex_process
+    and evt.type in (connect, connect_x)
+    and cloud_metadata_ips
+  output: >
+    Artex cloud metadata access (proc=%proc.name pid=%proc.pid dst=%fd.sip
+    container=%container.id image=%container.image.repository)
+  priority: WARNING
+  tags: [artex, cloud, credential_access, mitre_t1590.005, mitre_ta0006]
+
+# -----------------------------------------------------------------------------
+# Rule: Artex Kubernetes API Access
+# Detects Artex communicating with Kubernetes API server
+# MITRE: T1609 (Container Administration Command)
+# -----------------------------------------------------------------------------
+- rule: Artex Kubernetes API Access
+  desc: "Artex accessing Kubernetes API — cluster reconnaissance or attack"
+  condition: >
+    artex_process
+    and evt.type in (connect, connect_x)
+    and fd.sport in (6443, 8443, 10250, 10259, 10257)  # kube-apiserver, kubelet, kube-scheduler, kube-controller-manager
+  output: >
+    Artex K8s API access (proc=%proc.name pid=%proc.pid dst=%fd.sip:%fd.sport
+    container=%container.id)
+  priority: NOTICE
+  tags: [artex, kubernetes, discovery, mitre_t1609, mitre_ta0008]
+
+# -----------------------------------------------------------------------------
+# Rule: Artex LDAP/AD Enumeration
+# Detects LDAP binds and queries from Artex — AD reconnaissance
+# MITRE: T1069.002 (Permission Groups Discovery: Permission Groups)
+# -----------------------------------------------------------------------------
+- rule: Artex LDAP Enumeration
+  desc: "Artex performing LDAP binds/queries — Active Directory reconnaissance"
+  condition: >
+    artex_process
+    and evt.type in (connect, connect_x, sendto, sendmsg)
+    and fd.sport in (389, 636, 3268, 3269)  # LDAP, LDAPS, GC, GCS
+  output: >
+    Artex LDAP activity (proc=%proc.name pid=%proc.pid dst=%fd.sip:%fd.sport
+    container=%container.id)
+  priority: NOTICE
+  tags: [artex, ldap, active_directory, discovery, mitre_t1069.002]
+
+# -----------------------------------------------------------------------------
+# Rule: Artex SMB/WinRM Lateral Movement
+# Detects SMB/WinRM connections from Artex — lateral movement attempts
+# MITRE: T1021.002 (Remote Services: SMB/Windows Admin Shares), T1021.006 (WinRM)
+# -----------------------------------------------------------------------------
+- rule: Artex Lateral Movement SMB WinRM
+  desc: "Artex initiating SMB/WinRM connections — lateral movement"
+  condition: >
+    artex_process
+    and evt.type in (connect, connect_x)
+    and fd.sport in (445, 5985, 5986)  # SMB, WinRM HTTP, WinRM HTTPS
+  output: >
+    Artex lateral movement attempt (proc=%proc.name pid=%proc.pid dst=%fd.sip:%fd.sport
+    proto=%fd.l4proto container=%container.id)
+  priority: WARNING
+  tags: [artex, lateral_movement, smb, winrm, mitre_t1021.002, mitre_t1021.006]
+
+# -----------------------------------------------------------------------------
+# Rule: Artex DNS Exfiltration Attempt
+# Detects high-entropy DNS queries — potential DNS tunneling/exfil
+# MITRE: T1048.003 (Exfiltration Over Alternative Protocol: DNS)
+# -----------------------------------------------------------------------------
+- rule: Artex DNS Exfiltration
+  desc: "Artex making high-entropy DNS queries — possible DNS exfiltration"
+  condition: >
+    artex_process
+    and evt.type in (sendto, sendmsg)
+    and fd.sport = 53
+    and evt.arg.data != ""
+    and (evt.arg.data | base64entropy > 3.5)
+  output: >
+    Artex high-entropy DNS query (proc=%proc.name pid=%proc.pid query=%evt.arg.data
+    entropy=%evt.arg.data|base64entropy container=%container.id)
+  priority: WARNING
+  tags: [artex, dns, exfiltration, mitre_t1048.003]
+
+# -----------------------------------------------------------------------------
+# Rule: Artex Approval Gate Bypass Attempt
+# Detects config changes disabling approval gates
+# MITRE: T1562.001 (Impair Defenses: Disable or Modify Tools)
+# -----------------------------------------------------------------------------
+- rule: Artex Approval Gate Config Change
+  desc: "Artex config.yaml modified — approval gates potentially disabled"
+  condition: >
+    artex_process
+    and evt.type in (open, openat, openat2)
+    and fd.name endswith "config.yaml"
+    and evt.flags contains "write"
+  output: >
+    Artex config.yaml write detected (proc=%proc.name pid=%proc.pid fd=%fd.name
+    container=%container.id user=%user.uid)
+  priority: CRITICAL
+  tags: [artex, config_change, approval_bypass, mitre_t1562.001]
+
+# -----------------------------------------------------------------------------
+# Rule: Artex Running as Root
+# Detects Artex process with UID 0 — privilege escalation success
+# MITRE: T1068 (Exploitation for Privilege Escalation)
+# -----------------------------------------------------------------------------
+- rule: Artex Running As Root
+  desc: "Artex process running as root — privilege escalation achieved"
+  condition: >
+    artex_process
+    and user.uid = 0
+  output: >
+    Artex running as ROOT (proc=%proc.name pid=%proc.pid cmdline=%proc.cmdline
+    container=%container.id image=%container.image.repository)
+  priority: CRITICAL
+  tags: [artex, privilege_escalation, root, mitre_t1068]
+
+# -----------------------------------------------------------------------------
+# Rule: Artex Evidence Export
+# Detects large file writes — potential evidence/staging for exfil
+# MITRE: T1005 (Data from Local System), T1074.001 (Local Data Staging)
+# -----------------------------------------------------------------------------
+- rule: Artex Large Evidence Write
+  desc: "Artex writing large files — evidence staging or exfil preparation"
+  condition: >
+    artex_process
+    and evt.type in (write, writev)
+    and evt.rawres > 10485760  # > 10MB single write
+  output: >
+    Artex large file write (proc=%proc.name pid=%proc.pid fd=%fd.name
+    size=%evt.rawres container=%container.id)
+  priority: NOTICE
+  tags: [artex, data_staging, exfiltration, mitre_t1005, mitre_t1074.001]
+
+# =============================================================================
+# Lists for reference (not used directly in rules above)
+# =============================================================================
+- list: artex_llm_domains
+  items: [api.openai.com, api.anthropic.com, api.groq.com, api.together.xyz, api.deepinfra.com, api.mistral.ai, generativelanguage.googleapis.com]
+
+- list: artex_cloud_metadata_ips
+  items: [169.254.169.254, "fd00:ec2::254"]
+
+- list: artex_k8s_ports
+  items: [6443, 8443, 10250, 10259, 10257]
+
+- list: artex_ldap_ports
+  items: [389, 636, 3268, 3269]
+
+- list: artex_lateral_ports
+  items: [445, 5985, 5986]
