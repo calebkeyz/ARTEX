@@ -1,0 +1,74 @@
+version: "3.9"
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: artex
+      POSTGRES_USER: artex
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_pass
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    secrets: [pg_pass]
+    networks: [artex-internal]
+    deploy:
+      resources:
+        limits: {memory: 2G, cpus: "2"}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U artex -d artex"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--requirepass-file", "/run/secrets/redis_pass", "--maxmemory", "512mb", "--maxmemory-policy", "allkeys-lru"]
+    secrets: [redis_pass]
+    networks: [artex-internal]
+    deploy:
+      resources:
+        limits: {memory: 1G, cpus: "1"}
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "$$REDIS_PASSWORD", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  artex:
+    build:
+      context: .
+      dockerfile: Dockerfile.enterprise
+    image: artex-staging:local
+    ports: ["8787:8787"]
+    environment:
+      ARTEX_CONFIG: /etc/artex/config.yaml
+    volumes:
+      - ./config.yaml:/etc/artex/config.yaml:ro
+      - ./certs:/etc/artex/tls:ro
+    secrets: [pg_pass, redis_pass, llm_key]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks: [artex-internal, artex-external]
+    deploy:
+      resources:
+        limits: {memory: 4G, cpus: "4"}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "https://localhost:8787/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+secrets:
+  pg_pass: {file: ./secrets/pg_pass.txt}
+  redis_pass: {file: ./secrets/redis_pass.txt}
+  llm_key: {file: ./secrets/llm_key.txt}
+
+volumes:
+  pgdata:
+
+networks:
+  artex-internal: {internal: true}
+  artex-external: {}
