@@ -1,0 +1,9 @@
+# This directory holds TLS certificates at deploy time.
+# NEVER commit actual certificates/keys to git.
+#
+# Required files:
+#   cert.pem          → Full chain certificate (PEM)
+#   key.pem           → Private key (PEM, unencrypted)
+#
+# Generate via cert-manager, Let's Encrypt, or your internal PKI.
+# Reference in docker-compose.staging.yml and config.yaml.
