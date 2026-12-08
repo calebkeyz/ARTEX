@@ -1,0 +1,77 @@
+# =============================================================================
+# Artex Enterprise Build — Multi-stage, Distroless, SBOM-signed
+# =============================================================================
+# Build stage: full Go toolchain + frontend build
+# =============================================================================
+FROM golang:1.23-alpine AS builder
+
+# Install build deps: git (for go mod), make, node (frontend), cosign, syft
+RUN apk add --no-cache \
+    git \
+    make \
+    nodejs \
+    npm \
+    cosign \
+    syft \
+    ca-certificates
+
+WORKDIR /src
+
+# Cache Go modules
+COPY go.mod go.sum ./
+RUN go mod download
+
+# Copy source
+COPY . .
+
+# Build frontend (Next.js console)
+WORKDIR /src/web
+RUN npm ci && npm run build
+
+# Build Go binary with enterprise tags
+WORKDIR /src
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+    go build -tags=enterprise \
+    -ldflags="-s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X main.date={{.Date}} -X main.builtBy=calebkeyz" \
+    -o bin/artex ./cmd/artex
+
+# Generate SBOM (CycloneDX JSON)
+RUN syft bin/artex -o cyclonedx-json=sbom.cdx.json
+
+# =============================================================================
+# Final stage: distroless (non-root, minimal attack surface)
+# =============================================================================
+FROM gcr.io/distroless/static-debian12:nonroot AS final
+
+# Copy binary, SBOM, and web assets
+COPY --from=builder /src/bin/artex /usr/local/bin/artex
+COPY --from=builder /src/sbom.cdx.json /sbom.cdx.json
+COPY --from=builder /src/web/.next/standalone /web
+COPY --from=builder /src/web/public /web/public
+
+# Non-root user (distroless:nonroot = UID 65532)
+USER 65532:65532
+
+# Expose HTTPS port
+EXPOSE 8787
+
+# Healthcheck endpoint
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
+    CMD ["/usr/local/bin/artex", "healthcheck"]
+
+# Entrypoint
+ENTRYPOINT ["/usr/local/bin/artex"]
+CMD ["server", "--config", "/etc/artex/config.yaml"]
+
+# =============================================================================
+# Metadata labels (OCI image-spec)
+# =============================================================================
+LABEL org.opencontainers.image.title="Artex Enterprise" \
+      org.opencontainers.image.description="AI autonomous penetration testing system" \
+      org.opencontainers.image.version="{{.Version}}" \
+      org.opencontainers.image.revision="{{.Commit}}" \
+      org.opencontainers.image.created="{{.Date}}" \
+      org.opencontainers.image.source="https://github.com/calebkeyz/ARTEX" \
+      org.opencontainers.image.licenses="AGPL-3.0" \
+      org.opencontainers.image.authors="calebkeyz" \
+      org.opencontainers.image.documentation="https://github.com/calebkeyz/ARTEX/blob/main/docs/deployment.md"
