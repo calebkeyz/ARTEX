@@ -51,13 +51,13 @@ llm:
   max_tokens_per_minute: 200000
 
 approval:
-  enabled: false                  # FULL AUTO MODE — NO HUMAN GATES
-  require_justification: false
+  enabled: true                     # GATES ON — HUMAN APPROVAL REQUIRED
+  require_justification: true
   auto_approve_read_only: true
   default_approvers: []
   expiration: 4h
   escalation:
-    enabled: false
+    enabled: true
     after: 30m
     admin_group: "artex-admins"
 
@@ -113,65 +113,4 @@ modules:
   credentials:
     enabled: true
     hashcat_integration: true
-    wordlist_path: "/opt/artex/wordlists"
-
-  # Persistence mechanisms
-  persistence:
-    enabled: true
-    techniques:
-      - scheduled_task
-      - service_install
-      - registry_run_key
-      - wmi_event_subscription
-      - ssh_key_injection
-      - cron_job
-      - systemd_service
-      - k8s_cronjob
-
-  # Exfiltration simulation
-  exfil:
-    enabled: true
-    simulation_only: true
-    max_file_size: 104857600
-    channels:
-      - dns
-      - https
-      - smb
-      - cloud_storage
-
-logging:
-  level: "info"
-  format: "json"
-  output: "stdout"
-  sampling:
-    initial: 100
-    thereafter: 100
-
-audit:
-  enabled: true
-  sink: "postgres"
-  batch_size: 100
-  flush_interval: 5s
-
-metrics:
-  enabled: true
-  addr: ":9090"
-  path: "/metrics"
-
-tracing:
-  enabled: true
-  jaeger_endpoint: "http://jaeger:14268/api/traces"
-  sample_rate: 0.1
-
-security:
-  rate_limit:
-    enabled: true
-    requests_per_minute: 60
-    burst: 10
-  cors:
-    enabled: true
-    allow_credentials: true
-  headers:
-    frame_options: "DENY"
-    content_type_options: "nosniff"
-    referrer_policy: "strict-origin-when-cross-origin"
+    wordlist_path: "/opt/artex/wordlists/rockyou.txt"
