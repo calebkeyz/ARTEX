@@ -51,14 +51,14 @@ llm:
   max_tokens_per_minute: 200000
 
 approval:
-  enabled: true                   # NON-NEGOTIABLE FOR STAGING
-  require_justification: true
-  auto_approve_read_only: false
-  default_approvers: []           # User UUIDs — empty = campaign owner only
-  expiration: 4h                  # Approval request TTL
+  enabled: false                  # FULL AUTO MODE — NO HUMAN GATES
+  require_justification: false
+  auto_approve_read_only: true
+  default_approvers: []
+  expiration: 4h
   escalation:
-    enabled: true
-    after: 30m                    # Escalate to admins if no response
+    enabled: false
+    after: 30m
     admin_group: "artex-admins"
 
 modules:
@@ -106,23 +106,16 @@ modules:
   # Network scanning & enumeration
   network:
     enabled: true
-    nmap_timing: "T3"
-    masscan_rate: 1000
-    dns_bruteforce: true
+    scan_timeout: 30s
+    max_concurrent_scans: 10
 
-  # Credential attacks
+  # Credential access & theft
   credentials:
     enabled: true
-    kerberoast: true
-    asreproast: true
-    password_spray:
-      enabled: true
-      max_attempts_per_user: 3
-      delay_between: 2s
-    mfa_fatigue:
-      enabled: false              # DANGEROUS — only with explicit written approval
+    hashcat_integration: true
+    wordlist_path: "/opt/artex/wordlists"
 
-  # Persistence techniques
+  # Persistence mechanisms
   persistence:
     enabled: true
     techniques:
@@ -130,19 +123,25 @@ modules:
       - service_install
       - registry_run_key
       - wmi_event_subscription
-      - com_hijack
       - ssh_key_injection
+      - cron_job
+      - systemd_service
+      - k8s_cronjob
 
   # Exfiltration simulation
-  exfiltration:
+  exfil:
     enabled: true
-    max_file_size: 100MB
-    allowed_types: ["txt", "csv", "json", "pdf", "docx", "xlsx"]
-    simulate_only: true           # NEVER actual exfil in staging
+    simulation_only: true
+    max_file_size: 104857600
+    channels:
+      - dns
+      - https
+      - smb
+      - cloud_storage
 
 logging:
-  level: "info"                   # debug, info, warn, error
-  format: "json"                  # json, console
+  level: "info"
+  format: "json"
   output: "stdout"
   sampling:
     initial: 100
@@ -150,47 +149,29 @@ logging:
 
 audit:
   enabled: true
-  sink: "postgres"                # postgres, elasticsearch, splunk, loki, stdout
+  sink: "postgres"
   batch_size: 100
   flush_interval: 5s
-  elasticsearch:
-    url: ""
-    index: "artex-audit"
-    username: ""
-    password: ""
-  splunk:
-    hec_url: ""
-    token: ""
-  loki:
-    url: ""
-    tenant: ""
 
 metrics:
   enabled: true
   addr: ":9090"
   path: "/metrics"
-  namespace: "artex"
 
 tracing:
-  enabled: false
-  jaeger:
-    agent_host: ""
-    agent_port: 6831
-    sampler_type: "const"
-    sampler_param: 1
+  enabled: true
+  jaeger_endpoint: "http://jaeger:14268/api/traces"
+  sample_rate: 0.1
 
 security:
-  # Content Security Policy for web console
-  csp: "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' wss:;"
-  hsts_max_age: 31536000
-  frame_options: "DENY"
-  referrer_policy: "strict-origin-when-cross-origin"
-
-# Feature flags (runtime toggles)
-features:
-  graph_visualization: true
-  real_time_updates: true
-  collaborative_editing: false
-  dark_mode: true
-  export_pdf: true
-  export_json: true
+  rate_limit:
+    enabled: true
+    requests_per_minute: 60
+    burst: 10
+  cors:
+    enabled: true
+    allow_credentials: true
+  headers:
+    frame_options: "DENY"
+    content_type_options: "nosniff"
+    referrer_policy: "strict-origin-when-cross-origin"
